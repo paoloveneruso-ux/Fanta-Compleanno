@@ -267,6 +267,13 @@ nav.tabs button.on::after{content:"";position:absolute;left:32%;right:32%;bottom
 .inv-hero .inv-stage img.t-place{top:67%;width:38.4%}
 .inv-hero .inv-stage img.t-conf{top:74.5%;width:30.9%}
 .inv-hero .inv-stage img.t-sign{top:80.5%;width:40.4%}
+
+.mates{padding:14px 18px}
+.mates summary{display:flex;justify-content:space-between;align-items:center;gap:10px;font-family:var(--serif);font-size:1.1rem}
+.mates[open] summary .muted{visibility:hidden}
+.mates-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;margin-top:12px;font-size:.88rem}
+.mates-grid span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:4px 0;border-top:1px solid rgba(255,255,255,.1)}
+.mates-grid span.me{color:var(--cream);font-weight:600}
 </style>
 </head>
 <body>
@@ -983,7 +990,15 @@ function viewTeam() {
       <h2 style="margin:2px 0"><span class="dot" style="background:${esc(team.color)}"></span> ${esc(team.name)}</h2>
       <div class="muted small">Posizione ${me ? medal(me.pos) : '—'} su ${st.length} · ${done}/${objs.length} obiettivi</div></div>
       <div class="center"><div class="big">${me ? me.pts : 0}</div><div class="muted small">punti</div></div></div>
+    ${teamMates(team)}
     ${cards || `<div class="card empty">Nessun obiettivo per ora. Restate sintonizzati!</div>`}`;
+}
+function teamMates(team) {   // elenco compagni compatto e richiudibile (squadre fino a ~20 persone)
+  const ms = S.participants.filter(p => p.team_id === team.id).sort((a, b) => a.name.localeCompare(b.name));
+  if (!ms.length) return '';
+  const meId = S.me && S.me.id;
+  return `<details class="card mates"><summary><span>Compagni di squadra</span><span class="muted small">${ms.length} · mostra</span></summary>
+    <div class="mates-grid">${ms.map(p => `<span class="${p.id === meId ? 'me' : ''}">${esc(p.name)}${p.id === meId ? ' (tu)' : ''}</span>`).join('')}</div></details>`;
 }
 
 function thumbHtml(s, cls = 'thumb') {
