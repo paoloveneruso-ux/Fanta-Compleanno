@@ -25,6 +25,7 @@
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tus-js-client@4.3.1/dist/tus.min.js"></script>
 <style>
 :root{
   /* Pantone 2R13 SP ≈ #785446 (colore principale), scritte bianche, accenti crema */
@@ -293,7 +294,7 @@ const INVITE_IMAGE = 'invito.jpg';
 
 const BUCKET = 'prove';
 const NEWS_BUCKET = 'notizie';
-const MAX_BYTES = 50 * 1024 * 1024;      // limite piano gratuito Supabase
+const MAX_BYTES = 2 * 1024 * 1024 * 1024;  // 2 GB per file (piano Pro); deve combaciare con setup.sql e con il limite globale di Supabase
 const STORAGE_QUOTA = 100 * 1024 * 1024 * 1024; // 100 GB piano Pro
 const DIET_TAGS = ['Nessuna', 'Lattosio', 'Glutine / celiachia', 'Frutta a guscio', 'Arachidi', 'Crostacei e molluschi', 'Pesce', 'Uova', 'Vegetariano', 'Vegano'];
 
@@ -349,7 +350,7 @@ function closeModal() {
 }
 function showProgress(label, p) {
   if (!$('#progBar')) showModal(`<h3 id="progLbl"></h3><div class="prog"><i id="progBar"></i></div>
-    <p class="muted small" id="progSub">Tieni l'app aperta e lo schermo acceso finché non finisce.</p>`);
+    <p class="muted small" id="progSub">Tieni l'app aperta e lo schermo acceso finché non finisce. Con i video lunghi meglio il Wi‑Fi.</p>`);
   $('#progLbl').textContent = label;
   $('#progBar').style.width = Math.round((p || 0) * 100) + '%';
 }
@@ -1102,19 +1103,53 @@ async function xhrUpload(path, file, onProgress) {
   });
 }
 
+async function keepAwake() {   // tiene lo schermo acceso durante i caricamenti lunghi, dove supportato
+  try { return navigator.wakeLock ? await navigator.wakeLock.request('screen') : null; } catch (e) { return null; }
+}
+async function tusUpload(path, file, onProgress) {
+  const { data: { session } } = await sb.auth.getSession();
+  const ref = new URL(SUPABASE_URL).hostname.split('.')[0];
+  return new Promise((resolve, reject) => {
+    const up = new tus.Upload(file, {
+      endpoint: `https://${ref}.storage.supabase.co/storage/v1/upload/resumable`,
+      retryDelays: [0, 3000, 5000, 10000, 20000, 30000],
+      headers: { authorization: 'Bearer ' + session.access_token, 'x-upsert': 'false' },
+      uploadDataDuringCreation: true,
+      removeFingerprintOnSuccess: true,
+      metadata: { bucketName: BUCKET, objectName: path, contentType: file.type || 'application/octet-stream', cacheControl: '3600' },
+      chunkSize: 6 * 1024 * 1024,   // Supabase richiede blocchi da 6 MB
+      onProgress: (sent, total) => onProgress(total ? sent / total : 0),
+      onSuccess: () => resolve(),
+      onError: e => {
+        const st = e && e.originalResponse ? e.originalResponse.getStatus() : 0;
+        let body = ''; try { body = e.originalResponse.getBody() || ''; } catch (x) { }
+        reject(new Error(st === 413 || /size|too large/i.test(body) ? 'file troppo grande per il limite impostato su Supabase'
+          : st === 403 || /row-level|policy/i.test(body) ? 'permesso negato (sei in una squadra?)'
+          : 'connessione interrotta durante il caricamento, riprova con una rete stabile'));
+      }
+    });
+    up.start();
+  });
+}
 async function uploadProof(oid, input) {
   const file = input.files && input.files[0]; input.value = '';
   if (!file || !S.me) return;
   const tid = S.me.team_id, o = objById(oid);
   if (!tid || !o) return toast('Obiettivo non disponibile', 'err');
-  if (file.size > MAX_BYTES) return alert(`Il file pesa ${fmtSize(file.size)}, il limite è 50 MB.\nPer i video: clip più corta o registrata in 1080p invece che 4K.`);
+  if (file.size > MAX_BYTES) return alert(`Il file pesa ${fmtSize(file.size)}, il limite è 2 GB.\nPer i video: clip più corta o registrata in 1080p invece che 4K.`);
   if (S.submissions.some(s => s.objective_id === oid && s.team_id === tid && !s.revoked)) return toast('La tua squadra ha già completato questo obiettivo');
   S.busy = true;
   const id = uuid(), path = `${tid}/${id}.${extOf(file)}`;
   try {
     showProgress('Preparazione…', 0);
     const thumb = await makeThumb(file);
-    await xhrUpload(path, file, p => showProgress(`Caricamento… ${Math.round(p * 100)}%`, p));
+    const prog = p => showProgress(`Caricamento… ${Math.round(p * 100)}%  (${fmtSize(file.size * p)} di ${fmtSize(file.size)})`, p);
+    const lock = await keepAwake();
+    try {
+      // file grandi: caricamento "riprendibile" a blocchi (consigliato da Supabase sopra i 6 MB)
+      if (file.size > 6 * 1024 * 1024 && window.tus) await tusUpload(path, file, prog);
+      else await xhrUpload(path, file, prog);
+    } finally { if (lock) lock.release().catch(() => { }); }
     showProgress('Quasi fatto…', 1);
     let thumbPath = null;
     if (thumb) {
