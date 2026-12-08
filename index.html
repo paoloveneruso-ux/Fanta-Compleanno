@@ -294,7 +294,7 @@ const INVITE_IMAGE = 'invito.jpg';
 const BUCKET = 'prove';
 const NEWS_BUCKET = 'notizie';
 const MAX_BYTES = 50 * 1024 * 1024;      // limite piano gratuito Supabase
-const STORAGE_QUOTA = 1024 * 1024 * 1024; // 1 GB piano gratuito
+const STORAGE_QUOTA = 100 * 1024 * 1024 * 1024; // 100 GB piano Pro
 const DIET_TAGS = ['Nessuna', 'Lattosio', 'Glutine / celiachia', 'Frutta a guscio', 'Arachidi', 'Crostacei e molluschi', 'Pesce', 'Uova', 'Vegetariano', 'Vegano'];
 
 /* ===================================================================== */
@@ -1668,7 +1668,7 @@ function adminSettings() {
         : 'Il gioco <b style="color:var(--text)">non è ancora avviato</b>: gli invitati vedono solo Invito e Passaggi. Prepara squadre e obiettivi, poi avvialo.'}</p>
       <button class="btn ${game ? '' : 'primary'} block" onclick="toggleGame()">${game ? 'Nascondi di nuovo Obiettivi e Classifica' : 'Avvia il gioco'}</button></div>
     <div class="card"><h3>Spazio file</h3><div class="bar"><i style="width:${pct}%"></i></div>
-      <p class="small muted">${fmtSize(used)} di prove su 1 GB (${pct.toFixed(0)}%). Per liberare spazio: scarica gli originali e usa "Elimina file" nelle Prove.</p></div>
+      <p class="small muted">${fmtSize(used)} di prove su 100 GB (${pct.toFixed(1)}%). Per liberare spazio: scarica gli originali e usa "Elimina file" nelle Prove.</p></div>
     <div class="card"><h3>Cambia PIN admin</h3>
       <input id="pin1" type="password" inputmode="numeric" placeholder="Nuovo PIN (min 4)">
       <input id="pin2" type="password" inputmode="numeric" placeholder="Ripeti PIN" style="margin-top:8px">
