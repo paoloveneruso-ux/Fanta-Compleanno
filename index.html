@@ -275,6 +275,11 @@ nav.tabs button.on::after{content:"";position:absolute;left:32%;right:32%;bottom
 .mates-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;margin-top:12px;font-size:.88rem}
 .mates-grid span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:4px 0;border-top:1px solid rgba(255,255,255,.1)}
 .mates-grid span.me{color:var(--cream);font-weight:600}
+
+.filestrip{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.thumb.sm{width:56px;height:56px;border-radius:9px}
+.thumb.sm.ph{font-size:.55rem;letter-spacing:.04em}
+.fileline{gap:10px;align-items:center;padding:10px 0;border-top:1px solid rgba(255,255,255,.12)}
 </style>
 </head>
 <body>
@@ -307,7 +312,7 @@ const sb = configured ? supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
 const S = {
   uid: null, me: null, myGuest: null, isAdmin: false,
   settings: { title: 'Fanta-Compleanno', invite_name: 'Vincenzo', invite_age: 30, invite_date: '2026-12-12', invite_details: '' },
-  teams: [], participants: [], objectives: [], submissions: [], adjustments: [], news: [], guests: [],
+  teams: [], participants: [], objectives: [], submissions: [], files: [], adjustments: [], news: [], guests: [],
   devices: [], deviceCounts: {}, tab: 'invito', adminTab: 'invitati',
   editRsvp: false, editIntol: false, det: null, guestFilter: '', carpool: [],
   drafts: {}, urlCache: {}, proofFilter: '', editingObj: null, editingNews: null, newsFile: null, newsRemoveFile: false,
@@ -327,6 +332,8 @@ const objById = id => S.objectives.find(o => o.id === id);
 const guestOf = pid => S.guests.find(g => g.participant_id === pid);
 const validSubs = () => S.submissions.filter(s => !s.revoked);
 const isVideo = s => (s.file_type || '').startsWith('video/') || /\.(mov|mp4|m4v|webm|3gp)$/i.test(s.file_path || '');
+const filesOf = sid => (S.files || []).filter(f => f.submission_id === sid);
+const fileById = id => (S.files || []).find(f => f.id === id);
 const errMsg = e => (e && (e.message || e.error_description || e.error)) || String(e);
 const slug = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'x';
 const normName = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -411,7 +418,8 @@ async function loadAll() {
     sb.rpc('device_counts'),
     sb.from('news').select('*').order('pinned', { ascending: false }).order('created_at', { ascending: false }),
     sb.from('guest_info').select('*'),
-    sb.rpc('carpool')
+    sb.rpc('carpool'),
+    sb.from('submission_files').select('*').order('created_at')
   ]);
   const bad = res.find(r => r.error);
   if (bad) {
@@ -419,8 +427,9 @@ async function loadAll() {
     if (/does not exist|schema cache|Could not find/i.test(m)) throw new Error('Database da aggiornare: esegui (di nuovo) tutto setup.sql nel SQL Editor di Supabase.');
     throw bad.error;
   }
-  const [st, tm, pa, ob, su, ad, md, adm, dc, nw, gi, cp] = res.map(r => r.data);
+  const [st, tm, pa, ob, su, ad, md, adm, dc, nw, gi, cp, sf] = res.map(r => r.data);
   S.carpool = cp || [];
+  S.files = sf || [];
   S.settings = Object.assign({}, S.settings, st || {});
   S.teams = tm || []; S.participants = pa || []; S.objectives = ob || [];
   S.submissions = su || []; S.adjustments = ad || []; S.news = nw || [];
@@ -970,27 +979,35 @@ function viewTeam() {
   if (!team) return `<div class="card empty">Non sei ancora in una squadra.<br>Chiedi all'admin di inserirti.</div>`;
   const st = standings(); const me = st.find(r => r.t.id === team.id);
   const objs = objsForTeam(team.id);
-  const subOf = o => S.submissions.find(s => s.objective_id === o.id && s.team_id === team.id && !s.revoked);
-  const sorted = [...objs].sort((a, b) => (subOf(a) ? 1 : 0) - (subOf(b) ? 1 : 0));
-  const done = objs.filter(subOf).length;
+  const myId = S.me.id;
+  const subsOf = o => S.submissions.filter(s => s.objective_id === o.id && s.team_id === team.id && !s.revoked);
+  const mineOf = o => subsOf(o).find(s => s.participant_id === myId);
+  const sorted = [...objs].sort((a, b) => (mineOf(a) ? 1 : 0) - (mineOf(b) ? 1 : 0));
+  const done = objs.filter(mineOf).length;
   const cards = sorted.map(o => {
-    const s = subOf(o);
-    const wasRevoked = !s && S.submissions.some(x => x.objective_id === o.id && x.team_id === team.id && x.revoked);
-    const media = s ? thumbHtml(s) : '';
-    const status = s
-      ? `<div class="small" style="margin-top:6px"><span class="badge ok">Completato</span> <span class="muted">da ${esc(partById(s.participant_id)?.name || '?')} · ${fmtDate(s.created_at)}</span></div>`
-      : `${wasRevoked ? `<div class="small" style="margin-top:6px"><span class="badge err">Prova precedente revocata dall'admin</span></div>` : ''}
-         <label class="btn primary sm" style="margin-top:10px">Carica foto/video
+    const subs = subsOf(o), mine = mineOf(o);
+    const wasRevoked = !mine && S.submissions.some(x => x.objective_id === o.id && x.participant_id === myId && x.revoked);
+    const fs = subs.flatMap(s => filesOf(s.id));
+    const who = subs.map(s => (partById(s.participant_id)?.name || '?').split(' ')[0]);
+    const team_line = subs.length
+      ? `<div class="small" style="margin-top:6px"><span class="muted">Completato da ${subs.length} ${subs.length === 1 ? 'compagno' : 'compagni'}: ${esc(who.join(', '))} · </span><b>+${subs.length * o.points} pt</b> alla squadra</div>
+         ${fs.length ? `<div class="filestrip">${fs.map(f => thumbHtml(f, 'thumb sm')).join('')}</div>` : ''}`
+      : '';
+    const my_line = mine
+      ? `<div class="small" style="margin-top:10px"><span class="badge ok">La tua prova è caricata</span></div>`
+      : `${wasRevoked ? `<div class="small" style="margin-top:8px"><span class="badge err">La tua prova precedente è stata revocata dall'admin</span></div>` : ''}
+         <label class="btn primary sm" style="margin-top:10px">Carica la tua foto/video
            <input type="file" accept="image/*,video/*" hidden onchange="uploadProof('${o.id}', this)"></label>`;
-    return `<div class="card obj ${s ? 'done' : ''}">${media}<div class="body">
-      <div class="row"><h3 class="grow" style="margin:0">${esc(o.title)}</h3><span class="pts">${o.points} pt</span></div>
+    return `<div class="card obj ${mine ? 'done' : ''}"><div class="body">
+      <div class="row"><h3 class="grow" style="margin:0">${esc(o.title)}</h3><span class="pts">${o.points} pt a testa</span></div>
       ${o.description ? `<div class="muted small" style="margin-top:4px;white-space:pre-wrap">${esc(o.description)}</div>` : ''}
-      ${status}</div></div>`;
+      ${team_line}${my_line}</div></div>`;
   }).join('');
   return `<div class="hero"><div class="grow"><div class="muted small">Squadra</div>
       <h2 style="margin:2px 0"><span class="dot" style="background:${esc(team.color)}"></span> ${esc(team.name)}</h2>
-      <div class="muted small">Posizione ${me ? medal(me.pos) : '—'} su ${st.length} · ${done}/${objs.length} obiettivi</div></div>
+      <div class="muted small">Posizione ${me ? medal(me.pos) : '—'} su ${st.length} · tu hai completato ${done}/${objs.length} obiettivi</div></div>
       <div class="center"><div class="big">${me ? me.pts : 0}</div><div class="muted small">punti</div></div></div>
+    <p class="small muted" style="margin:-4px 2px 14px">Ognuno carica una prova per obiettivo: ogni compagno che lo completa porta i punti alla squadra.</p>
     ${teamMates(team)}
     ${cards || `<div class="card empty">Nessun obiettivo per ora. Restate sintonizzati!</div>`}`;
 }
@@ -1002,10 +1019,10 @@ function teamMates(team) {   // elenco compagni compatto e richiudibile (squadre
     <div class="mates-grid">${ms.map(p => `<span class="${p.id === meId ? 'me' : ''}">${esc(p.name)}${p.id === meId ? ' (tu)' : ''}</span>`).join('')}</div></details>`;
 }
 
-function thumbHtml(s, cls = 'thumb') {
-  if (s.file_deleted) return `<div class="${cls} ph" title="File archiviato dall'admin">Archiviato</div>`;
-  if (s.thumb_path) return `<img class="${cls}" data-path="${esc(s.thumb_path)}" alt="" onclick="viewSub('${s.id}')">`;
-  return `<div class="${cls} ph" onclick="viewSub('${s.id}')">${isVideo(s) ? 'Video' : 'Foto'}</div>`;
+function thumbHtml(f, cls = 'thumb') {   // f = un file della prova (riga di submission_files)
+  if (f.deleted) return `<div class="${cls} ph" title="File archiviato dall'admin">Archiviato</div>`;
+  if (f.thumb_path) return `<img class="${cls}" data-path="${esc(f.thumb_path)}" alt="" onclick="viewFile('${f.id}')">`;
+  return `<div class="${cls} ph" onclick="viewFile('${f.id}')">${isVideo(f) ? 'Video' : 'Foto'}</div>`;
 }
 
 async function hydrateThumbs() {
@@ -1025,8 +1042,8 @@ async function hydrateThumbs() {
   els.forEach(e => { const c = S.urlCache[key(e)]; if (c && e.src !== c.url) e.src = c.url; });
 }
 
-async function viewSub(id) {
-  const s = S.submissions.find(x => x.id === id); if (!s || s.file_deleted) return;
+async function viewFile(id) {
+  const s = fileById(id); if (!s || s.deleted) return;
   showModal(`<div class="spinner"></div>`);
   const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(s.file_path, 1800);
   if (error) { closeModal(); return toast('Non riesco ad aprire il file: ' + errMsg(error), 'err'); }
@@ -1132,39 +1149,43 @@ async function tusUpload(path, file, onProgress) {
   });
 }
 async function uploadProof(oid, input) {
-  const file = input.files && input.files[0]; input.value = '';
-  if (!file || !S.me) return;
+  const all = [...(input.files || [])].slice(0, 1); input.value = '';   // una prova per giocatore
+  if (!all.length || !S.me) return;
   const tid = S.me.team_id, o = objById(oid);
   if (!tid || !o) return toast('Obiettivo non disponibile', 'err');
-  if (file.size > MAX_BYTES) return alert(`Il file pesa ${fmtSize(file.size)}, il limite è 2 GB.\nPer i video: clip più corta o registrata in 1080p invece che 4K.`);
-  if (S.submissions.some(s => s.objective_id === oid && s.team_id === tid && !s.revoked)) return toast('La tua squadra ha già completato questo obiettivo');
+  const tooBig = all.filter(f => f.size > MAX_BYTES), files = all.filter(f => f.size <= MAX_BYTES);
+  if (tooBig.length) alert(`${tooBig.length === 1 ? 'Questo file supera' : 'Questi file superano'} il limite di 2 GB e non ${tooBig.length === 1 ? 'verrà caricato' : 'verranno caricati'}:\n${tooBig.map(f => `${f.name} (${fmtSize(f.size)})`).join('\n')}`);
+  if (!files.length) return;
+  if (S.submissions.some(s => s.objective_id === oid && s.participant_id === S.me.id && !s.revoked)) return toast('Hai già caricato la tua prova per questo obiettivo');
   S.busy = true;
-  const id = uuid(), path = `${tid}/${id}.${extOf(file)}`;
+  let ok = 0; const failed = [];
+  const lock = await keepAwake();
   try {
-    showProgress('Preparazione…', 0);
-    const thumb = await makeThumb(file);
-    const prog = p => showProgress(`Caricamento… ${Math.round(p * 100)}%  (${fmtSize(file.size * p)} di ${fmtSize(file.size)})`, p);
-    const lock = await keepAwake();
-    try {
-      // file grandi: caricamento "riprendibile" a blocchi (consigliato da Supabase sopra i 6 MB)
-      if (file.size > 6 * 1024 * 1024 && window.tus) await tusUpload(path, file, prog);
-      else await xhrUpload(path, file, prog);
-    } finally { if (lock) lock.release().catch(() => { }); }
-    showProgress('Quasi fatto…', 1);
-    let thumbPath = null;
-    if (thumb) {
-      thumbPath = `${tid}/t_${id}.jpg`;
-      const r = await sb.storage.from(BUCKET).upload(thumbPath, thumb, { contentType: 'image/jpeg' });
-      if (r.error) thumbPath = null;
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i], head = files.length > 1 ? `File ${i + 1} di ${files.length} · ` : '';
+      const id = uuid(), path = `${tid}/${id}.${extOf(file)}`;
+      try {
+        showProgress(`${head}preparazione…`, 0);
+        const thumb = await makeThumb(file);
+        const prog = p => showProgress(`${head}${Math.round(p * 100)}%  (${fmtSize(file.size * p)} di ${fmtSize(file.size)})`, p);
+        // file grandi: caricamento "riprendibile" a blocchi (consigliato da Supabase sopra i 6 MB)
+        if (file.size > 6 * 1024 * 1024 && window.tus) await tusUpload(path, file, prog);
+        else await xhrUpload(path, file, prog);
+        let thumbPath = null;
+        if (thumb) {
+          thumbPath = `${tid}/t_${id}.jpg`;
+          const r = await sb.storage.from(BUCKET).upload(thumbPath, thumb, { contentType: 'image/jpeg' });
+          if (r.error) thumbPath = null;
+        }
+        const { error } = await sb.rpc('submit_proof', { p_objective: oid, p_path: path, p_thumb: thumbPath, p_type: file.type || '', p_size: file.size, p_name: file.name || '' });
+        if (error) throw error;
+        ok++;
+      } catch (e) { failed.push(`${file.name}: ${errMsg(e)}`); }
     }
-    const { error } = await sb.rpc('submit_proof', { p_objective: oid, p_path: path, p_thumb: thumbPath, p_type: file.type || '', p_size: file.size, p_name: file.name || '' });
-    if (error) throw error;
-    S.busy = false; closeModal();
-    toast(`Prova caricata! +${o.points} punti`, 'ok');
-  } catch (e) {
-    S.busy = false; closeModal();
-    alert('Caricamento non riuscito: ' + errMsg(e));
-  }
+  } finally { if (lock) lock.release().catch(() => { }); }
+  S.busy = false; closeModal();
+  if (ok) toast(`Prova caricata! +${o.points} punti per la squadra`, 'ok');
+  if (failed.length) alert(`Non ${failed.length === 1 ? 'è stato caricato' : 'sono stati caricati'} ${failed.length} file:\n${failed.join('\n')}`);
   await reload();
 }
 
@@ -1179,10 +1200,10 @@ function viewBoard() {
     const adj = S.adjustments.filter(a => a.team_id === r.t.id);
     return `<details class="card" ${r.t.id === myTeam ? 'style="border-color:var(--gold)"' : ''}><summary class="rank">
       <div class="pos">${medal(r.pos)}</div><div class="grow"><b><span class="dot" style="background:${esc(r.t.color)}"></span> ${esc(r.t.name)}</b>
-      <div class="muted small">${r.done} obiettivi${r.bonus ? ` · bonus ${r.bonus > 0 ? '+' : ''}${r.bonus}` : ''}</div></div>
+      <div class="muted small">${r.done} ${r.done === 1 ? "prova" : "prove"}${r.bonus ? ` · bonus ${r.bonus > 0 ? '+' : ''}${r.bonus}` : ''}</div></div>
       <div class="pts" style="font-size:1.3rem">${r.pts}</div></summary>
       <ul class="list">${members.map(m => `<li><span>${esc(m.p.name)}</span><span class="pts">${m.pts}</span></li>`).join('') || '<li class="muted">Nessun membro</li>'}</ul>
-      ${subs.length ? `<div class="muted small" style="margin-top:10px">Obiettivi completati</div><ul class="list">${subs.map(s => { const o = objById(s.objective_id); return `<li><span>${esc(o ? o.title : 'Obiettivo segreto')}</span><span class="muted">+${s.points}</span></li>`; }).join('')}</ul>` : ''}
+      ${subs.length ? `<div class="muted small" style="margin-top:10px">Obiettivi completati</div><ul class="list">${[...new Set(subs.map(s => s.objective_id))].map(oid => { const o = objById(oid), ss = subs.filter(s => s.objective_id === oid); return `<li><span>${esc(o ? o.title : 'Obiettivo segreto')} <span class="muted small">× ${ss.length}</span></span><span class="muted">+${ss.reduce((a, s) => a + s.points, 0)}</span></li>`; }).join('')}</ul>` : ''}
       ${adj.length ? `<div class="muted small" style="margin-top:10px">Bonus / malus</div><ul class="list">${adj.map(a => `<li><span>${esc(a.reason || '—')}</span><span class="muted">${a.points > 0 ? '+' : ''}${a.points}</span></li>`).join('')}</ul>` : ''}
     </details>`;
   }).join('') + `<p class="muted small center">Tocca una squadra per i dettagli</p>`;
@@ -1554,7 +1575,7 @@ function adminObjectives() {
       ${ed ? `<button class="btn" onclick="cancelEditObj()">Annulla</button>` : ''}</div></div>
     ${S.objectives.map((o, i) => `<div class="card" style="${o.active ? '' : 'opacity:.6'}"><div class="row">
       <div class="grow"><b>${esc(o.title)}</b> <span class="pts">${o.points} pt</span>
-        <div class="small muted">${o.team_id ? ' ' + esc(teamById(o.team_id)?.name || '?') : 'Tutte le squadre'} · completato ${doneBy(o)}/${target(o)}
+        <div class="small muted">${o.team_id ? ' ' + esc(teamById(o.team_id)?.name || '?') : 'Tutte le squadre'} · ${doneBy(o)} ${doneBy(o) === 1 ? 'completamento' : 'completamenti'}
         ${o.active ? '' : ' · <span class="badge hid">nascosto</span>'}</div>
         ${o.description ? `<div class="small muted" style="white-space:pre-wrap;margin-top:4px">${esc(o.description)}</div>` : ''}</div></div>
       <div class="row" style="margin-top:8px">
@@ -1589,70 +1610,72 @@ async function moveObj(id, dir) {
 async function deleteObjective(id) {
   const o = objById(id); const subs = S.submissions.filter(s => s.objective_id === id);
   if (!confirm(`Eliminare «${o.title}»?${subs.length ? `\nAttenzione: ${subs.length} prove collegate (e i relativi punti) verranno cancellate.` : ''}`)) return;
-  try { await removePaths(BUCKET, subs.flatMap(s => [s.file_path, s.thumb_path]).filter(Boolean)); } catch (e) { }
+  try { await removePaths(BUCKET, S.files.filter(f => f.objective_id === id).flatMap(f => [f.file_path, f.thumb_path]).filter(Boolean)); } catch (e) { }
   await run(sb.from('objectives').delete().eq('id', id), 'Obiettivo eliminato');
 }
 
 /* ---------- prove */
 function filteredProofs() { return S.submissions.filter(s => !S.proofFilter || s.team_id === S.proofFilter); }
+function filteredFiles() { return S.files.filter(f => !f.deleted && (!S.proofFilter || f.team_id === S.proofFilter)); }
 function adminProofs() {
   const list = filteredProofs();
-  const avail = list.filter(s => !s.file_deleted);
+  const avail = filteredFiles();
   return `<div class="card"><div class="row"><select class="grow" style="flex:1" onchange="S.proofFilter=this.value;render()">
       <option value="">Tutte le squadre (${S.submissions.length})</option>${S.teams.map(t => `<option value="${t.id}" ${S.proofFilter === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
-      <button class="btn gold" onclick="zipProofs()" ${avail.length ? '' : 'disabled'}>Scarica ZIP (${avail.length})</button></div>
-      <p class="muted small" style="margin:8px 0 0">Gli originali sono scaricati senza ricompressione. ZIP: ${fmtSize(avail.reduce((a, s) => a + (s.file_size || 0), 0))}</p></div>
+      <button class="btn gold" onclick="zipProofs()" ${avail.length ? '' : 'disabled'}>Scarica ZIP (${avail.length} file)</button></div>
+      <p class="muted small" style="margin:8px 0 0">Gli originali sono scaricati senza ricompressione. ZIP: ${fmtSize(avail.reduce((a, f) => a + (f.file_size || 0), 0))}</p></div>
     ${list.map(s => {
-      const o = objById(s.objective_id), t = teamById(s.team_id), p = partById(s.participant_id);
-      return `<div class="card obj" style="${s.revoked ? 'opacity:.6' : ''}">${thumbHtml(s)}<div class="body">
+      const o = objById(s.objective_id), t = teamById(s.team_id), fs = filesOf(s.id);
+      return `<div class="card" style="${s.revoked ? 'opacity:.6' : ''}">
         <div class="row"><b class="grow">${esc(o ? o.title : '?')}</b><span class="pts">${s.revoked ? '0' : '+' + s.points}</span></div>
-        <div class="small muted"><span class="dot" style="background:${esc(t ? t.color : '#777')}"></span> ${esc(t ? t.name : '?')} · ${esc(p ? p.name : '?')} · ${fmtDate(s.created_at)} · ${fmtSize(s.file_size)}</div>
-        <div style="margin-top:4px">${s.revoked ? '<span class="badge err">revocata</span> ' : ''}${s.file_deleted ? '<span class="badge hid">file eliminato</span>' : ''}</div>
-        <div class="row" style="margin-top:8px">
-          ${s.file_deleted ? '' : `<button class="btn sm gold" onclick="downloadOriginal('${s.id}')">Scarica originale</button>`}
-          <button class="btn sm" onclick="toggleRevoke('${s.id}')">${s.revoked ? 'Ripristina' : 'Revoca'}</button>
-          ${s.file_deleted ? '' : `<button class="btn sm ghost" onclick="deleteFile('${s.id}')" title="Elimina file per liberare spazio">Elimina file</button>`}</div></div></div>`;
+        <div class="small muted"><span class="dot" style="background:${esc(t ? t.color : '#777')}"></span> ${esc(t ? t.name : '?')} · ${esc(partById(s.participant_id)?.name || '?')} · ${fmtDate(s.created_at)}
+          ${s.revoked ? ' <span class="badge err">revocata</span>' : ''}</div>
+        ${fs.map(f => `<div class="obj fileline">${thumbHtml(f, 'thumb sm')}<div class="body">
+          <div class="small">${esc(partById(f.participant_id)?.name || '?')} · ${fmtDate(f.created_at)} · ${fmtSize(f.file_size)}${f.deleted ? ' <span class="badge hid">file eliminato</span>' : ''}</div>
+          ${f.deleted ? '' : `<div class="row" style="margin-top:6px"><button class="btn sm gold" onclick="downloadOriginal('${f.id}')">Scarica originale</button>
+            <button class="btn sm ghost" onclick="deleteFile('${f.id}')" title="Elimina file per liberare spazio">Elimina file</button></div>`}</div></div>`).join('')}
+        <div class="row" style="margin-top:10px"><button class="btn sm" onclick="toggleRevoke('${s.id}')">${s.revoked ? 'Ripristina' : 'Revoca'}</button></div></div>`;
     }).join('') || '<div class="card empty">Nessuna prova caricata.</div>'}`;
 }
-function niceName(s) {
-  const o = objById(s.objective_id), t = teamById(s.team_id), p = partById(s.participant_id);
-  const d = new Date(s.created_at); const pad = n => String(n).padStart(2, '0');
-  const ts = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
-  const ext = (s.file_path.match(/\.([a-z0-9]+)$/i) || [, 'bin'])[1];
-  return `${slug(t && t.name)}_${slug(o && o.title)}_${slug(p && p.name)}_${ts}.${ext}`;
+function niceName(f) {
+  const o = objById(f.objective_id), t = teamById(f.team_id), p = partById(f.participant_id);
+  const d = new Date(f.created_at); const pad = n => String(n).padStart(2, '0');
+  const ts = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const ext = (f.file_path.match(/\.([a-z0-9]+)$/i) || [, 'bin'])[1];
+  return `${slug(t && t.name)}_${slug(o && o.title)}_${slug(p && p.name)}_${ts}_${String(f.id).slice(0, 4)}.${ext}`;
 }
 async function downloadOriginal(id) {
-  const s = S.submissions.find(x => x.id === id); if (!s) return;
-  const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(s.file_path, 600, { download: niceName(s) });
+  const f = fileById(id); if (!f) return;
+  const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(f.file_path, 600, { download: niceName(f) });
   if (error) return toast(errMsg(error), 'err');
   const a = document.createElement('a'); a.href = data.signedUrl; a.rel = 'noopener';
   document.body.appendChild(a); a.click(); a.remove();
 }
 async function toggleRevoke(id) {
   const s = S.submissions.find(x => x.id === id);
-  if (!s.revoked && !confirm('Revocare questa prova? La squadra perde i punti e potrà ricaricarne un\'altra.')) return;
+  if (!s.revoked && !confirm('Revocare questa prova? La squadra perde i punti di questa prova e il giocatore potrà ricaricarla.')) return;
   const ok = await run(sb.from('submissions').update({ revoked: !s.revoked }).eq('id', id), s.revoked ? 'Prova ripristinata' : 'Prova revocata');
-  if (!ok && s.revoked) toast('Non ripristinabile: la squadra ha già caricato una nuova prova per questo obiettivo', 'err');
+  if (!ok && s.revoked) toast('Non ripristinabile: il giocatore ha già caricato una nuova prova per questo obiettivo', 'err');
 }
 async function deleteFile(id) {
-  const s = S.submissions.find(x => x.id === id);
+  const f = fileById(id); if (!f) return;
   if (!confirm('Hai già scaricato l\'originale?\nIl file viene eliminato per liberare spazio; i punti restano.')) return;
-  const { error } = await sb.storage.from(BUCKET).remove([s.file_path, s.thumb_path].filter(Boolean));
+  const { error } = await sb.storage.from(BUCKET).remove([f.file_path, f.thumb_path].filter(Boolean));
   if (error) return toast(errMsg(error), 'err');
-  await run(sb.from('submissions').update({ file_deleted: true }).eq('id', id), 'File eliminato');
+  await run(sb.from('submission_files').update({ deleted: true }).eq('id', id), 'File eliminato');
 }
 async function zipProofs() {
-  const list = filteredProofs().filter(s => !s.file_deleted);
-  const total = list.reduce((a, s) => a + (s.file_size || 0), 0);
+  const list = filteredFiles();
+  const total = list.reduce((a, f) => a + (f.file_size || 0), 0);
   if (total > 400 * 1048576 && !confirm(`Lo ZIP pesa circa ${fmtSize(total)}. Su telefono potrebbe non farcela: meglio da computer. Continuare?`)) return;
   S.busy = true;
   const zip = new JSZip(); let done = 0, failed = 0;
   try {
-    for (const s of list) {
+    for (const f of list) {
       showProgress(`Scarico ${done + 1}/${list.length}…`, done / list.length);
-      const { data, error } = await sb.storage.from(BUCKET).download(s.file_path);
+      const { data, error } = await sb.storage.from(BUCKET).download(f.file_path);
       if (error || !data) failed++;
-      else zip.file(`${slug(teamById(s.team_id)?.name)}/${niceName(s)}`, data, { binary: true });
+      else zip.file(`${slug(teamById(f.team_id)?.name)}/${slug(objById(f.objective_id)?.title)}/${niceName(f)}`, data, { binary: true });
       done++;
     }
     showProgress('Creo lo ZIP…', 1);
@@ -1694,7 +1717,7 @@ async function delAdjustment(id) { if (confirm('Eliminare questo bonus/malus?'))
 /* ---------- impostazioni e reset */
 function adminSettings() {
   const st = S.settings;
-  const used = S.submissions.filter(s => !s.file_deleted).reduce((a, s) => a + (s.file_size || 0), 0);
+  const used = (S.files || []).filter(f => !f.deleted).reduce((a, f) => a + (f.file_size || 0), 0);
   const pct = Math.min(100, used / STORAGE_QUOTA * 100);
   const game = !!st.game_started;
   return `<div class="card"><h3>Gioco</h3>
